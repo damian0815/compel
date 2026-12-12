@@ -250,6 +250,12 @@ This opt-in path only uses local files and does not pull remote model weights.
 
 ## Changelog
 
+#### unreleased - LLM support scaffolding (in progress)
+
+* New `compel.llm` package (imported via the top-level `compel` namespace): backend-agnostic core types for `CompelForLLM` - `LLMConditioning`, `GenerationConfig`, `ChatTemplateConfig`, and the semantic enums `AlignmentStrategy`, `PadFillMode` and `FragmentWeightingMode`, plus the `LLMBackend` protocol that concrete backends (e.g. the forthcoming MLX backend) implement. `mlx`/`mlx-lm` remain strictly optional (`pip install compel[mlx]`).
+* New `CompelForLLM`: compiles prompt strings (weighted fragments, `.blend()`) into input-embedding `LLMConditioning` for causal LLMs - BPE-safe span-preserving tokenization, RMSNorm-safe fragment weighting (interpolation toward a neutral embedding instead of plain scaling), token-length alignment for unequal blends (`AlignmentStrategy` x `PadFillMode`), and clear `NotImplementedError`s for `.and()`, `.swap()` and `withLora()`.
+* Chat-template mode: `CompelForLLM.build_chat_conditioning(prompt, chat_config=ChatTemplateConfig(...))` (or pass `chat_template=` to the constructor) wraps the compiled prompt in the model's own chat template so control tokens are never blended, padded or weighted; templates that emit their own BOS do not get a second one.
+
 ### 2.6.0 - faster prompt parsing
 
 * Clanker-driven pyparsing improvements (mostly turning on the very discoverably-named "packrat()" feature). 10x-60x performance improvements. Nested parantheses now much much faster. 
