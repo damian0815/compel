@@ -26,5 +26,16 @@ __all__ = [
     "GenerationConfig",
     "LLMBackend",
     "LLMConditioning",
+    "MLXBackend",
     "PadFillMode",
 ]
+
+
+def __getattr__(name):
+    # PEP 562 lazy re-export: MLXBackend (and transitively mlx) is only
+    # imported when actually requested, keeping package import mlx-free.
+    if name == "MLXBackend":
+        from compel.llm.mlx_backend import MLXBackend
+
+        return MLXBackend
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

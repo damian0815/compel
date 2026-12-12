@@ -1,5 +1,6 @@
 """Tests for the core LLM types, protocol, and the DummyLLMBackend fixture."""
 
+import subprocess
 import sys
 import unittest
 
@@ -283,12 +284,16 @@ class TestGenerate(unittest.TestCase):
 
 class TestNoMlxImport(unittest.TestCase):
     def test_importing_compel_does_not_import_mlx(self):
-        self.assertNotIn("mlx", sys.modules)
-        self.assertNotIn("mlx_lm", sys.modules)
-        import compel
-        self.assertIs(compel.LLMConditioning, LLMConditioning)
-        self.assertNotIn("mlx", sys.modules)
-        self.assertNotIn("mlx_lm", sys.modules)
+        # Must run in a fresh interpreter: other test modules (test_mlx_backend)
+        # legitimately import mlx in this process.
+        code = (
+            "import sys, compel;"
+            "assert 'mlx' not in sys.modules, sorted(m for m in sys.modules if m.startswith('mlx'));"
+            "assert 'mlx_lm' not in sys.modules;"
+            "assert compel.LLMConditioning is not None"
+        )
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
