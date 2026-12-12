@@ -6,7 +6,10 @@ import torch
 
 from compel import ReturnedEmbeddingsType, CompelForSD, CompelForSDXL, CompelForFlux, CompelForSana
 from compel.conditioning_scheduler import StaticConditioningScheduler, ConditioningScheduler
-from .prompting_test_utils import DummyTokenizer, DummyTransformer, KNOWN_WORDS, KNOWN_WORDS_TOKEN_IDS
+try:
+    from prompting_test_utils import DummyTokenizer, DummyTransformer, KNOWN_WORDS, KNOWN_WORDS_TOKEN_IDS
+except ModuleNotFoundError:
+    from test.prompting_test_utils import DummyTokenizer, DummyTransformer, KNOWN_WORDS, KNOWN_WORDS_TOKEN_IDS
 
 from compel.compel import Compel
 
