@@ -1,5 +1,6 @@
 import string
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Union, Optional, List, Tuple
 import pyparsing as pp
 import re
@@ -438,6 +439,7 @@ class PromptParser():
 
 
 
+@lru_cache(maxsize=None)
 def build_parser_syntax(attention_plus_base: float, attention_minus_base: float):
     """
     Build pyparsing parser to handle prompt syntax.
@@ -445,7 +447,15 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
     Here be dragons. If you make any changes in here it is *strongly* recommended to follow a strict TDD approach:
     write a new unit test in `test/test_prompt_parser.py` that reflects the change you want to make, and ensure that
     all unit tests continue to pass with the modificaton you're making.
+
+    The grammar is immutable once built and parsing is side-effect free, so the result is cached and shared between
+    all PromptParser instances. Without this, constructing a PromptParser rebuilds the entire pyparsing graph
+    (~1ms) on every parse.
     """
+    # This grammar backtracks heavily (potential_operator_target is retried by attention, swap, blend and
+    # conjunction at every nesting level), which is exponential without packrat memoization. A larger-than-default
+    # cache keeps long prompts from thrashing the 128-entry default.
+    pp.ParserElement.enable_packrat(cache_size_limit=4096)
 
     def make_operator_object(x):
         #print('making operator for', x)
@@ -479,7 +489,7 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
 
         raise PromptParser.UnrecognizedOperatorException(operator)
 
-    def parse_fragment_str(x, expression: pp.ParserElement, in_quotes: bool = False):
+    def parse_fragment_str(x, parser: pp.ParserElement, in_quotes: bool = False):
         #print(f"parsing fragment string for {x}")
         fragment_string = x[0]
         if len(fragment_string.strip()) == 0:
@@ -489,13 +499,7 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
             # escape unescaped quotes
             fragment_string = fragment_string.replace('"', '\\"')
 
-        try:
-            result = (expression + pp.StringEnd()).parse_string(fragment_string)
-            #print("parsed to", result)
-            return result
-        except pp.ParseException as e:
-            #print("parse_fragment_str couldn't parse prompt string:", e)
-            raise
+        return parser.parse_string(fragment_string)
 
     # meaningful symbols
     lparen = pp.Literal("(").suppress()
@@ -529,19 +533,25 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
     # accepts int or float notation, always maps to float
     number = pp.pyparsing_common.real | \
              pp.Combine(pp.Optional("-")+pp.Word(pp.nums)).set_parse_action(pp.token_map(float))
-    non_float_number = pp.Combine(pp.Optional("-") + pp.Word(pp.nums))
 
     # for options
     keyword = pp.Word(pp.alphanums + '_' + '-')
 
     # a word that absolutely does not contain any meaningful syntax
-    non_syntax_word = pp.Combine(pp.OneOrMore(pp.MatchFirst([
-            pp.Or(syntactic_symbols.values()), # escaped syntactic symbols
-            pp.one_of(['-', '+']) + pp.NotAny(pp.White() | pp.Char(syntactic_chars) | pp.StringEnd()),
-            # build character-by-character
-            non_float_number,
-            pp.CharsNotIn(string.whitespace + syntactic_chars, exact=1),
-    ])))
+    # Equivalent to the old character-by-character Combine(OneOrMore(MatchFirst([...]))) but as a single compiled
+    # regex, because that ran dozens of Python/pyparsing calls per character.
+    #   - backslash-escaped syntax symbols are consumed as a unit
+    #   - + and - are only consumed when followed by a non-whitespace, non-syntax character
+    #   - everything else that is not whitespace or syntax is consumed literally
+    non_syntax_chars = r"[^" + re.escape(string.whitespace + syntactic_chars) + r"]"
+    non_syntax_word_pattern = re.compile(
+        r"(?:"
+        r"\\[" + re.escape(syntactic_chars) + r"]"  # escaped syntactic symbols
+        r"|[+\-](?=" + non_syntax_chars + r")"      # + or - not followed by whitespace/syntax/end
+        r"|" + non_syntax_chars +                    # any other non-syntax character
+        r")+"
+    )
+    non_syntax_word = pp.Regex(non_syntax_word_pattern)
     non_syntax_word.set_parse_action(lambda x: [Fragment(t) for t in x])
     non_syntax_word.set_name('non_syntax_word')
     non_syntax_word.set_debug(False)
@@ -553,8 +563,7 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
 
 
     # ok here we go. forward declare some things..
-    attention = pp.Forward()
-    cross_attention_substitute = pp.Forward()
+    attention_or_swap = pp.Forward()
     parenthesized_fragment = pp.Forward()
     quoted_fragment = pp.Forward()
     lora_weight = pp.Forward()
@@ -562,8 +571,7 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
     # the types of things that can go into a fragment, consisting of syntax-full and/or strictly syntax-free components
     fragment_part_expressions = [
         lora_weight,
-        attention,
-        cross_attention_substitute,
+        attention_or_swap,
         parenthesized_fragment,
         quoted_fragment,
         non_syntax_word
@@ -579,9 +587,13 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
         fragment_part_expressions
     ))
 
+    # pre-built full-string parsers: appending StringEnd() on every quoted string parse allocated a new grammar
+    # element each time
+    fragment_syntax = fragment_including_commas_or_periods + pp.StringEnd()
+
     # a fragment in double quotes (may be nested)
     quoted_fragment << pp.QuotedString(quote_char='"', esc_char=None, esc_quote='\\"')
-    quoted_fragment.set_parse_action(lambda x: parse_fragment_str(x, fragment_including_commas_or_periods, in_quotes=True))
+    quoted_fragment.set_parse_action(lambda x: parse_fragment_str(x, fragment_syntax, in_quotes=True))
 
     # a fragment inside parentheses (may be nested)
     parenthesized_fragment << (lparen + fragment_including_commas_or_periods + rparen)
@@ -604,41 +616,54 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
 
     # a fragment whose weight has been increased or decreased by a given amount
     attention_weight_operator = pp.Word('+') | pp.Word('-') | number
-    attention_explicit = (
-        pp.Group(potential_operator_target)
-        + pp.Literal('.attend')
+
+    # Left-factored operator suffix: the target is parsed once, then matched against .attend, .swap or an implicit
+    # postfix weight. Previously attention_explicit, attention_implicit and cross_attention_substitute each re-parsed
+    # the same target, which (with the enclosing expressions retrying every level) caused exponential backtracking on
+    # nested parentheses.
+    attention_explicit_suffix = (
+        pp.Literal('.attend')
         + lparen
         + pp.Group(attention_weight_operator)
         + rparen
     )
-    attention_explicit.set_parse_action(make_operator_object)
-    attention_implicit = (
-         pp.Group(quoted_fragment | parenthesized_fragment)
-         + pp.NotAny(pp.White())  # do not permit whitespace between term and operator
-         + pp.Group(attention_weight_operator)
-    ) | (
-        pp.Group(non_syntax_word)
-        + pp.NotAny(pp.White()) # do not permit whitespace between term and operator
-        + pp.Group(pp.Word('+') | pp.Word('-'))
-    )
-    attention_implicit.set_parse_action(lambda x: make_operator_object([x[0], '.attend', x[1]]))
-    attention << (attention_explicit | attention_implicit)
-    attention.set_name('attention')
-    attention.set_debug(False)
-
-    # cross-attention control by swapping one fragment for another
-    cross_attention_substitute << (
-        pp.Group(potential_operator_target).set_name('ca-target').set_debug(False)
-        + pp.Literal(".swap").set_name('ca-operator').set_debug(False)
+    cross_attention_substitute_suffix = (
+        pp.Literal(".swap").set_name('ca-operator').set_debug(False)
         + lparen
         + pp.Group(fragment_excluding_commas).set_name('ca-replacement').set_debug(False)
         + pp.Optional(comma + options).set_name('ca-options').set_debug(False)
         + rparen
     )
-    cross_attention_substitute.set_name('cross_attention_substitute')
-    cross_attention_substitute.set_debug(False)
-    cross_attention_substitute.set_parse_action(make_operator_object)
 
+    def make_attention_or_swap(x):
+        target, operator = x[0], x[1]
+        if operator == '.attend':
+            return make_operator_object([target, operator, x[2]])
+        if operator == '.swap':
+            return CrossAttentionControlSubstitute(target, x[2], x.as_dict())
+        # implicit postfix weight, eg (flames)1.1 or flames++
+        return make_operator_object([target, '.attend', x[1]])
+
+    attention_or_swap << (
+        (
+            pp.Group(quoted_fragment | parenthesized_fragment)
+            + pp.MatchFirst([
+                attention_explicit_suffix,
+                cross_attention_substitute_suffix,
+                pp.NotAny(pp.White()) + pp.Group(attention_weight_operator),
+            ])
+        ) | (
+            pp.Group(non_syntax_word)
+            + pp.MatchFirst([
+                attention_explicit_suffix,
+                cross_attention_substitute_suffix,
+                pp.NotAny(pp.White()) + pp.Group(pp.Word('+') | pp.Word('-')),
+            ])
+        )
+    )
+    attention_or_swap.set_name('attention_or_swap')
+    attention_or_swap.set_debug(False)
+    attention_or_swap.set_parse_action(make_attention_or_swap)
     lora_trigger_term = pp.Literal("useLora") | pp.Literal("withLora")
     lora_weight << (lora_trigger_term + lparen
                    + keyword # lora name
@@ -649,15 +674,15 @@ def build_parser_syntax(attention_plus_base: float, attention_minus_base: float)
 
     # an entire self-contained prompt, which can be used in a Blend or Conjunction
     prompt = pp.ZeroOrMore(pp.MatchFirst([
-        cross_attention_substitute,
+        attention_or_swap,
         lora_weight,
-        attention,
         quoted_fragment,
         parenthesized_fragment,
         free_word,
         pp.White().suppress()
     ]))
-    quoted_prompt = quoted_fragment.copy().set_parse_action(lambda x: parse_fragment_str(x, prompt, in_quotes=True))
+    prompt_syntax = prompt + pp.StringEnd()
+    quoted_prompt = quoted_fragment.copy().set_parse_action(lambda x: parse_fragment_str(x, prompt_syntax, in_quotes=True))
 
 
     # a blend/lerp between the feature vectors for two or more prompts
