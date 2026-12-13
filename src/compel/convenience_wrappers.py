@@ -1,18 +1,21 @@
 from dataclasses import dataclass
-from typing import Union, List, Optional, Any, Callable
+from typing import Union, List, Optional, Any, Callable, Tuple
 
 import torch
-from diffusers import FluxPipeline, Lumina2Pipeline, SanaPipeline, StableDiffusionXLPipeline, StableDiffusionPipeline
+from diffusers import FluxPipeline, Lumina2Pipeline, SanaPipeline, StableDiffusionXLPipeline, StableDiffusionPipeline, \
+    ZImagePipeline
+from transformers import Qwen2Tokenizer, Qwen2TokenizerFast
 
 import compel.embeddings_provider
 from compel import Compel, ReturnedEmbeddingsType, BaseTextualInversionManager
+from compel.prompt_parser import Blend, Conjunction, FlattenedPrompt, Fragment
 
 
 @dataclass(frozen=True)
 class LabelledConditioning:
-    embeds: torch.Tensor
+    embeds: Union[torch.Tensor, List[torch.Tensor]]
     pooled_embeds: Union[torch.Tensor, None] = None
-    negative_embeds: Union[torch.Tensor, None] = None
+    negative_embeds: Union[torch.Tensor, List[torch.Tensor], None] = None
     negative_pooled_embeds: Union[torch.Tensor, None] = None
     attention_mask: Union[torch.Tensor, None] = None
     negative_attention_mask: Union[torch.Tensor, None] = None
@@ -250,6 +253,128 @@ class CompelForLumina2:
                                     negative_embeds=negative_embeds,
                                     negative_attention_mask=negative_attention_masks,
                                     tokenization_info=tokenization_info)
+
+
+_CHAT_TEMPLATE_SENTINEL = "__COMPEL_USER_PROMPT_SENTINEL__"
+
+
+class CompelForZImage:
+    def __init__(self, pipe: ZImagePipeline, textual_inversion_manager: Optional[BaseTextualInversionManager] = None,
+                 device: Optional[str] = None, max_sequence_length: int = 512, enable_thinking: bool = True):
+        self.enable_thinking = enable_thinking
+        self.compel = Compel(tokenizer=pipe.tokenizer, text_encoder=pipe.text_encoder,
+                             returned_embeddings_type=ReturnedEmbeddingsType.PENULTIMATE_HIDDEN_STATES_NON_NORMALIZED,
+                             textual_inversion_manager=textual_inversion_manager,
+                             truncate_long_prompts=True,
+                             padding_attention_mask_value=0,
+                             model_max_length=max_sequence_length,
+                             device=device,
+                             suppress_eos=True,
+                             )
+
+    def disable_no_weights_bypass(self):
+        self.compel.disable_no_weights_bypass()
+
+    @torch.no_grad()
+    def __call__(self, prompt: Union[str, List[str]], negative_prompt: Union[None, str, List[str]] = None):
+        if type(prompt) is str:
+            prompt = [prompt]
+        if type(negative_prompt) is str:
+            negative_prompt = [negative_prompt]
+        all_prompts, negative_start_index = _make_compel_input_with_optional_negative(prompt, negative_prompt)
+
+        provider = self.compel.conditioning_provider
+        prefix, suffix = _split_zimage_chat_template(provider.tokenizer, self.enable_thinking)
+        prepend_space = isinstance(provider.tokenizer, (Qwen2Tokenizer, Qwen2TokenizerFast))
+        pad_token_id = provider.tokenizer.pad_token_id
+
+        trimmed_embeds: List[torch.Tensor] = []
+        tokenizations = []
+        for p in all_prompts:
+            conjunction = self.compel.parse_prompt_string(p)
+            conjunction = _wrap_conjunction_with_affixes(conjunction, prefix, suffix, prepend_space)
+            cond, tokens, _ = self.compel.build_conditioning_tensor_for_conjunction(conjunction, return_tokenization=True)
+            if pad_token_id is not None:
+                mask = (tokens[0] != pad_token_id).to(cond.device)
+                trimmed_embeds.append(cond[0][mask])
+            else:
+                trimmed_embeds.append(cond[0])
+            tokenizations.append(tokens)
+
+        embeds, negative_embeds = _split_embed_list_and_pad_negative(trimmed_embeds, negative_start_index)
+        tokenization_info = _build_tokenization_info(tokenizations, negative_start_index, prefix='main_')
+        return LabelledConditioning(embeds=embeds,
+                                    negative_embeds=negative_embeds,
+                                    tokenization_info=tokenization_info)
+
+
+def _split_zimage_chat_template(tokenizer, enable_thinking: bool) -> Tuple[str, str]:
+    if not (hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None)):
+        return "", ""
+    rendered = tokenizer.apply_chat_template(
+        [{"role": "user", "content": _CHAT_TEMPLATE_SENTINEL}],
+        tokenize=False,
+        add_generation_prompt=True,
+        enable_thinking=enable_thinking,
+    )
+    if rendered.count(_CHAT_TEMPLATE_SENTINEL) != 1:
+        raise ValueError(
+            f"chat template must preserve the user prompt sentinel exactly once; "
+            f"found {rendered.count(_CHAT_TEMPLATE_SENTINEL)} occurrences"
+        )
+    prefix, suffix = rendered.split(_CHAT_TEMPLATE_SENTINEL, 1)
+    return prefix, suffix
+
+
+def _wrap_flattened_prompt_with_affixes(prompt: FlattenedPrompt, prefix: str, suffix: str,
+                                        prepend_space_on_continuation: bool) -> FlattenedPrompt:
+    children = []
+    if prefix:
+        children.append(Fragment(prefix, 1.0))
+    for idx, child in enumerate(prompt.children):
+        if (prepend_space_on_continuation and idx > 0 and isinstance(child, Fragment)
+                and child.text and child.text[0] not in " \t\n.,;:!?)]}"):
+            children.append(Fragment(" " + child.text, child.weight))
+        else:
+            children.append(child)
+    if suffix:
+        children.append(Fragment(suffix, 1.0))
+    return FlattenedPrompt(children)
+
+
+def _wrap_conjunction_with_affixes(conjunction: Conjunction, prefix: str, suffix: str,
+                                   prepend_space_on_continuation: bool) -> Conjunction:
+    wrapped_prompts = []
+    for p in conjunction.prompts:
+        if isinstance(p, FlattenedPrompt):
+            wrapped_prompts.append(
+                _wrap_flattened_prompt_with_affixes(p, prefix, suffix, prepend_space_on_continuation)
+            )
+        elif isinstance(p, Blend):
+            wrapped_branches = [
+                _wrap_flattened_prompt_with_affixes(branch, prefix, suffix, prepend_space_on_continuation)
+                for branch in p.prompts
+            ]
+            wrapped_prompts.append(Blend(wrapped_branches, p.weights, normalize_weights=p.normalize_weights))
+        else:
+            wrapped_prompts.append(p)
+    wrapped = Conjunction(wrapped_prompts, weights=conjunction.weights, lora_weights=conjunction.lora_weights)
+    wrapped.type = conjunction.type
+    return wrapped
+
+
+def _split_embed_list_and_pad_negative(
+        embeds_list: List[torch.Tensor], negative_start_index: Optional[int]
+) -> Tuple[List[torch.Tensor], Optional[List[torch.Tensor]]]:
+    if negative_start_index is None:
+        return embeds_list, None
+    positive_embeds = embeds_list[:negative_start_index]
+    negative_embeds = embeds_list[negative_start_index:]
+    if len(negative_embeds) == 1 and len(positive_embeds) > 1:
+        negative_embeds = negative_embeds * len(positive_embeds)
+    elif len(negative_embeds) != len(positive_embeds):
+        raise RuntimeError("something went wrong, unexpected number of negative embeddings")
+    return positive_embeds, negative_embeds
 
 
 def _build_attention_masks(tokenizations, embeds_seq_len, pad_token_id, max_token_count):

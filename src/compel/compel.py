@@ -237,9 +237,14 @@ class Compel:
             (this_conditioning, this_tokens), this_options = self.build_conditioning_tensor_for_prompt_object(p)
             if type(this_tokens) is list:
                 if isinstance(p, Blend):
-                    # for a Blend, it only makes sense to take one set of tokenizations
-                    # so we take the first and ignore the rest
-                    tokenizations.append(this_tokens[0])
+                    # for a Blend, pick the branch with the most non-padding tokens
+                    # so downstream attention-mask builders don't truncate longer branches
+                    pad_id = self.conditioning_provider.tokenizer.pad_token_id
+                    longest_tokens = max(
+                        this_tokens,
+                        key=lambda t: (t != pad_id).sum().item() if pad_id is not None else t.shape[-1],
+                    )
+                    tokenizations.append(longest_tokens)
                 else:
                     tokenizations.extend(this_tokens)
             else:

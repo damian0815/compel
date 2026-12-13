@@ -6,16 +6,16 @@ from pathlib import Path
 import torch
 from diffusers import AutoencoderDC, AutoencoderKL, DDPMScheduler, EulerDiscreteScheduler, FlowMatchEulerDiscreteScheduler, \
     Lumina2Pipeline, Lumina2Transformer2DModel, SanaPipeline, SanaTransformer2DModel, StableDiffusionPipeline, \
-    StableDiffusionXLPipeline, UNet2DConditionModel
+    StableDiffusionXLPipeline, UNet2DConditionModel, ZImagePipeline, ZImageTransformer2DModel
 from transformers import CLIPTextConfig, CLIPTextModel, CLIPTextModelWithProjection, Gemma2Config, Gemma2ForCausalLM, \
-    Gemma2Model
+    Gemma2Model, Qwen3Config, Qwen3Model
 
-from compel import CompelForLumina2, CompelForSana, CompelForSD, CompelForSDXL
+from compel import CompelForLumina2, CompelForSana, CompelForSD, CompelForSDXL, CompelForZImage
 
 try:
-    from prompting_test_utils import DummyTokenizer
+    from prompting_test_utils import DummyQwenTokenizer, DummyTokenizer
 except ModuleNotFoundError:
-    from test.prompting_test_utils import DummyTokenizer
+    from test.prompting_test_utils import DummyQwenTokenizer, DummyTokenizer
 
 
 LOCAL_SDXL_CHECKPOINTS = {
@@ -101,6 +101,40 @@ def make_tiny_gemma2_config() -> Gemma2Config:
         bos_token_id=10,
         pad_token_id=11,
         eos_token_id=12,
+    )
+
+
+def make_tiny_qwen3_config() -> Qwen3Config:
+    return Qwen3Config(
+        vocab_size=32,
+        hidden_size=32,
+        intermediate_size=37,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        max_position_embeddings=256,
+        bos_token_id=None,
+        pad_token_id=11,
+        eos_token_id=12,
+    )
+
+
+def make_tiny_zimage_transformer() -> ZImageTransformer2DModel:
+    return ZImageTransformer2DModel(
+        all_patch_size=(2,),
+        all_f_patch_size=(1,),
+        in_channels=4,
+        dim=24,
+        n_layers=1,
+        n_refiner_layers=1,
+        n_heads=4,
+        n_kv_heads=2,
+        norm_eps=1e-5,
+        qk_norm=True,
+        cap_feat_dim=32,
+        axes_dims=[2, 2, 2],
+        axes_lens=[256, 256, 256],
     )
 
 
@@ -277,6 +311,57 @@ class DiffusersSmokeTestCase(unittest.TestCase):
         self.assertEqual(len(result.images), 1)
         self.assertEqual(result.images[0].shape, (32, 32, 3))
 
+    def test_zimage_pipeline_accepts_compel_prompt_embeds(self):
+        tokenizer = DummyQwenTokenizer(model_max_length=16, use_chat_template=True)
+        text_encoder = Qwen3Model(make_tiny_qwen3_config())
+        vae = make_tiny_vae()
+        vae.config.shift_factor = 0.0
+        vae.config.scaling_factor = 0.1
+        pipe = ZImagePipeline(
+            transformer=make_tiny_zimage_transformer(),
+            scheduler=FlowMatchEulerDiscreteScheduler(num_train_timesteps=10),
+            vae=vae,
+            text_encoder=text_encoder,
+            tokenizer=tokenizer,
+        ).to("cpu")
+        pipe.set_progress_bar_config(disable=True)
+
+        compel = CompelForZImage(pipe, max_sequence_length=16)
+        conditioning = compel("a b c", negative_prompt="a")
+
+        # Unweighted CompelForZImage output matches ZImagePipeline._encode_prompt exactly
+        with torch.no_grad():
+            expected_embeds = pipe._encode_prompt("a b c", device="cpu", max_sequence_length=16)
+        self.assertEqual(len(conditioning.embeds), 1)
+        self.assertEqual(conditioning.embeds[0].shape, expected_embeds[0].shape)
+        self.assertTrue(torch.allclose(conditioning.embeds[0], expected_embeds[0], atol=1e-5))
+
+        result = pipe(
+            prompt_embeds=conditioning.embeds,
+            negative_prompt_embeds=conditioning.negative_embeds,
+            height=32,
+            width=32,
+            num_inference_steps=1,
+            guidance_scale=2.0,
+            output_type="np",
+        )
+        self.assertEqual(len(result.images), 1)
+        self.assertEqual(result.images[0].shape, (32, 32, 3))
+
+        # Weighted and blended prompts also flow cleanly through ZImagePipeline
+        blended = compel('("a b++", "b c").blend(0.5, 0.5)', negative_prompt="")
+        blended_result = pipe(
+            prompt_embeds=blended.embeds,
+            negative_prompt_embeds=blended.negative_embeds,
+            height=32,
+            width=32,
+            num_inference_steps=1,
+            guidance_scale=2.0,
+            output_type="np",
+        )
+        self.assertEqual(len(blended_result.images), 1)
+        self.assertEqual(blended_result.images[0].shape, (32, 32, 3))
+
     def test_sana_pipeline_accepts_compel_prompt_embeds(self):
         tokenizer = DummyTokenizer(model_max_length=16)
         text_encoder = Gemma2Model(make_tiny_gemma2_config())
@@ -312,6 +397,57 @@ class DiffusersSmokeTestCase(unittest.TestCase):
         self.assertEqual(conditioning.negative_attention_mask.shape, (1, 16))
         self.assertEqual(len(result.images), 1)
         self.assertEqual(result.images[0].shape, (32, 32, 3))
+
+    def test_zimage_pipeline_accepts_compel_prompt_embeds(self):
+        tokenizer = DummyQwenTokenizer(model_max_length=16, use_chat_template=True)
+        text_encoder = Qwen3Model(make_tiny_qwen3_config())
+        vae = make_tiny_vae()
+        vae.config.shift_factor = 0.0
+        vae.config.scaling_factor = 0.1
+        pipe = ZImagePipeline(
+            transformer=make_tiny_zimage_transformer(),
+            scheduler=FlowMatchEulerDiscreteScheduler(num_train_timesteps=10),
+            vae=vae,
+            text_encoder=text_encoder,
+            tokenizer=tokenizer,
+        ).to("cpu")
+        pipe.set_progress_bar_config(disable=True)
+
+        compel = CompelForZImage(pipe, max_sequence_length=16)
+        conditioning = compel("a b c", negative_prompt="a")
+
+        # Unweighted CompelForZImage output matches ZImagePipeline._encode_prompt exactly
+        with torch.no_grad():
+            expected_embeds = pipe._encode_prompt("a b c", device="cpu", max_sequence_length=16)
+        self.assertEqual(len(conditioning.embeds), 1)
+        self.assertEqual(conditioning.embeds[0].shape, expected_embeds[0].shape)
+        self.assertTrue(torch.allclose(conditioning.embeds[0], expected_embeds[0], atol=1e-5))
+
+        result = pipe(
+            prompt_embeds=conditioning.embeds,
+            negative_prompt_embeds=conditioning.negative_embeds,
+            height=32,
+            width=32,
+            num_inference_steps=1,
+            guidance_scale=2.0,
+            output_type="np",
+        )
+        self.assertEqual(len(result.images), 1)
+        self.assertEqual(result.images[0].shape, (32, 32, 3))
+
+        # Weighted and blended prompts also flow cleanly through ZImagePipeline
+        blended = compel('("a b++", "b c").blend(0.5, 0.5)', negative_prompt="")
+        blended_result = pipe(
+            prompt_embeds=blended.embeds,
+            negative_prompt_embeds=blended.negative_embeds,
+            height=32,
+            width=32,
+            num_inference_steps=1,
+            guidance_scale=2.0,
+            output_type="np",
+        )
+        self.assertEqual(len(blended_result.images), 1)
+        self.assertEqual(blended_result.images[0].shape, (32, 32, 3))
 
 
 @unittest.skipUnless(RUN_LOCAL_CHECKPOINT_TESTS, "set COMPEL_RUN_LOCAL_CHECKPOINT_TESTS=1 to run local checkpoint smoke tests")

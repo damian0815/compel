@@ -184,6 +184,30 @@ image = pipe(prompt_embeds=conditioning.embeds,
 image.save("sana_image.jpg")
 ```
 
+### Z-Image (Qwen3 text encoder)
+
+`CompelForZImage` wraps prompts in the Qwen3 chat template (keeping control tokens unweighted and preserving `.blend()` / `.and()` syntax) and returns the list of unpadded prompt embedding tensors expected by `ZImagePipeline`:
+
+```python
+from diffusers import ZImagePipeline
+from compel import CompelForZImage
+import torch
+
+device = "cuda"
+pipe = ZImagePipeline.from_pretrained("Tongyi-MAI/Z-Image-Turbo", torch_dtype=torch.bfloat16).to(device)
+compel = CompelForZImage(pipe)
+
+prompt = "a cat playing with a ball++ in the forest"
+conditioning = compel(prompt, negative_prompt="")
+
+image = pipe(prompt_embeds=conditioning.embeds,
+             negative_prompt_embeds=conditioning.negative_embeds,
+             num_inference_steps=9, guidance_scale=0.0,
+             height=1024, width=1024,
+             generator=torch.Generator().manual_seed(42)).images[0]
+image.save("zimage.jpg")
+```
+
 ### Style prompt
 
 Works with SDXL or Flux:
@@ -250,7 +274,10 @@ This opt-in path only uses local files and does not pull remote model weights.
 
 ## Changelog
 
-#### unreleased - LLM support scaffolding (in progress)
+#### unreleased - Qwen3 / Z-Image support & LLM support scaffolding (in progress)
+
+* Added `Qwen3Model` / `Qwen2Tokenizer` support in core `Compel` / `EmbeddingsProvider` (including empty-token-list safety for tokenizers without automatic BOS/EOS and longest-branch tokenization selection for `.blend()`).
+* New `CompelForZImage` convenience wrapper for `ZImagePipeline`: applies the Qwen3 chat template around parsed prompt branches without corrupting control tokens or `.blend()`/`.and()` syntax, uses penultimate non-normalized hidden states with EOS suppression, and returns the unpadded `List[torch.Tensor]` embeddings expected by `ZImagePipeline`.
 
 * New `compel.llm` package (imported via the top-level `compel` namespace): backend-agnostic core types for `CompelForLLM` - `LLMConditioning`, `GenerationConfig`, `ChatTemplateConfig`, and the semantic enums `AlignmentStrategy`, `PadFillMode` and `FragmentWeightingMode`, plus the `LLMBackend` protocol that concrete backends (e.g. the forthcoming MLX backend) implement. `mlx`/`mlx-lm` remain strictly optional (`pip install compel[mlx]`).
 * New `CompelForLLM`: compiles prompt strings (weighted fragments, `.blend()`) into input-embedding `LLMConditioning` for causal LLMs - BPE-safe span-preserving tokenization, RMSNorm-safe fragment weighting (interpolation toward a neutral embedding instead of plain scaling), token-length alignment for unequal blends (`AlignmentStrategy` x `PadFillMode`), and clear `NotImplementedError`s for `.and()`, `.swap()` and `withLora()`.

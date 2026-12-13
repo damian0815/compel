@@ -141,3 +141,67 @@ class DummyTokenizer():
             return 0
         self.tokens.append(token_str)
         return 1
+
+
+class DummyQwenTokenizer(DummyTokenizer):
+    """Minimal Qwen2Tokenizer-like dummy: no BOS token, no auto-EOS, empty string -> []."""
+
+    def __init__(self, model_max_length=77, use_chat_template=False):
+        super().__init__(model_max_length=model_max_length)
+        self.tokens = self.tokens + ["<|im_start|>user", "<|im_end|><|im_start|>assistant"]
+        self.bos_token_id = None
+        self.chat_template = "dummy" if use_chat_template else None
+
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=True, enable_thinking=True):
+        content = messages[-1]["content"]
+        parts = ["<|im_start|>user"]
+        if content:
+            parts.append(content)
+        if add_generation_prompt:
+            parts.append("<|im_end|><|im_start|>assistant")
+        rendered = " ".join(parts)
+        return rendered if not tokenize else self([rendered])["input_ids"][0]
+
+    def __call__(self, fragments, **kwargs):
+        if isinstance(fragments, str):
+            fragments = [fragments]
+
+        def tokenize_word(w):
+            try:
+                return self.tokens.index(w)
+            except ValueError:
+                return self.unk_token_id
+
+        tokenized = [
+            [tokenize_word(w) for w in fragment.split(" ") if w != ""]
+            if len(fragment.strip()) > 0
+            else []
+            for fragment in fragments
+        ]
+        max_length = kwargs.get("max_length", self.model_max_length)
+        if kwargs.get("truncation", False):
+            tokenized = [x[:max_length] for x in tokenized]
+        padding_strategy = kwargs.get("padding", "do_not_pad")
+        if padding_strategy not in ["do_not_pad", "max_length"]:
+            raise Exception(
+                f"for unit tests only 'do_not_pad' and 'max_length' is supported as a padding strategy (got '{padding_strategy}')"
+            )
+        attention_mask = None
+        if padding_strategy == "max_length":
+            attention_mask = [
+                [1] * len(tokens) + [0] * (max_length - len(tokens))
+                for tokens in tokenized
+            ]
+            tokenized = [
+                tokens + [self.pad_token_id] * (max_length - len(tokens))
+                for tokens in tokenized
+            ]
+        if kwargs.get("return_tensors") == "pt":
+            result = Object()
+            result.input_ids = torch.tensor(tokenized, dtype=torch.long)
+            result.attention_mask = torch.tensor(
+                attention_mask if attention_mask is not None else [[1] * len(t) for t in tokenized],
+                dtype=torch.long,
+            )
+            return result
+        return {"input_ids": tokenized}

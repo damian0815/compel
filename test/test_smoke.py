@@ -3,9 +3,9 @@ from unittest.mock import MagicMock
 
 import torch
 
-from compel import Compel, CompelForSD, CompelForSDXL, CompelForLumina2, CompelForSana
+from compel import Compel, CompelForSD, CompelForSDXL, CompelForLumina2, CompelForSana, CompelForZImage
 
-from prompting_test_utils import DummyTokenizer, DummyTransformer
+from prompting_test_utils import DummyQwenTokenizer, DummyTokenizer, DummyTransformer
 
 
 class DummyT5Tokenizer(DummyTokenizer):
@@ -150,6 +150,81 @@ class SmokeTestCase(unittest.TestCase):
 
         self.assertEqual(conditioning.shape, (1, 6, 768))
         self.assertEqual(conditioning.dtype, torch.float32)
+
+    def test_qwen3_style_empty_prompt_in_core_compel(self):
+        tokenizer = DummyQwenTokenizer(model_max_length=8)
+        text_encoder = DummyTransformer(text_model_max_length=8)
+        compel = Compel(
+            tokenizer=tokenizer,
+            text_encoder=text_encoder,
+            padding_attention_mask_value=0,
+            suppress_eos=True,
+        )
+
+        empty_cond = compel("")
+        weighted_cond = compel("a b++ c")
+
+        self.assertEqual(empty_cond.shape, (1, 8, 768))
+        self.assertEqual(weighted_cond.shape, (1, 8, 768))
+
+    def _make_dummy_zimage_pipeline(self, max_sequence_length=8):
+        pipeline = MagicMock()
+        pipeline.tokenizer = DummyQwenTokenizer(model_max_length=max_sequence_length, use_chat_template=True)
+        pipeline.text_encoder = DummyTransformer(text_model_max_length=max_sequence_length)
+        pipeline.text_encoder.resize_token_embeddings(len(pipeline.tokenizer.tokens))
+        return pipeline
+
+    def test_compel_for_zimage_wrapper_with_negative_prompt(self):
+        pipeline = self._make_dummy_zimage_pipeline(max_sequence_length=8)
+
+        conditioning = CompelForZImage(pipeline, max_sequence_length=8)("a b c", negative_prompt="a")
+
+        self.assertIsInstance(conditioning.embeds, list)
+        self.assertIsInstance(conditioning.negative_embeds, list)
+        self.assertEqual(len(conditioning.embeds), 1)
+        self.assertEqual(len(conditioning.negative_embeds), 1)
+        # chat template adds 2 control tokens (prefix + suffix): "a b c" -> 5 tokens, "a" -> 3 tokens
+        self.assertEqual(conditioning.embeds[0].shape, (5, 768))
+        self.assertEqual(conditioning.negative_embeds[0].shape, (3, 768))
+        self.assertIsNone(conditioning.pooled_embeds)
+        self.assertIsNone(conditioning.negative_pooled_embeds)
+        self.assertIsNone(conditioning.attention_mask)
+        self.assertIsNone(conditioning.negative_attention_mask)
+
+    def test_compel_for_zimage_wrapper_without_negative_prompt(self):
+        pipeline = self._make_dummy_zimage_pipeline(max_sequence_length=8)
+
+        conditioning = CompelForZImage(pipeline, max_sequence_length=8)("a b c")
+
+        self.assertEqual(len(conditioning.embeds), 1)
+        self.assertEqual(conditioning.embeds[0].shape, (5, 768))
+        self.assertIsNone(conditioning.negative_embeds)
+
+    def test_compel_for_zimage_wrapper_batched_with_shared_negative(self):
+        pipeline = self._make_dummy_zimage_pipeline(max_sequence_length=8)
+
+        conditioning = CompelForZImage(pipeline, max_sequence_length=8)(["a", "a b c"], negative_prompt="")
+
+        self.assertEqual(len(conditioning.embeds), 2)
+        self.assertEqual(len(conditioning.negative_embeds), 2)
+        self.assertEqual(conditioning.embeds[0].shape, (3, 768))
+        self.assertEqual(conditioning.embeds[1].shape, (5, 768))
+        # empty negative prompt still has the 2 chat-template control tokens
+        self.assertEqual(conditioning.negative_embeds[0].shape, (2, 768))
+        self.assertEqual(conditioning.negative_embeds[1].shape, (2, 768))
+
+    def test_compel_for_zimage_wrapper_weighting_and_unequal_blend(self):
+        pipeline = self._make_dummy_zimage_pipeline(max_sequence_length=8)
+
+        wrapper = CompelForZImage(pipeline, max_sequence_length=8)
+        up = wrapper("a b++ c")
+        down = wrapper("a b-- c")
+        blended = wrapper('("a", "a b c").blend(0.5, 0.5)')
+
+        self.assertEqual(up.embeds[0].shape, (5, 768))
+        self.assertEqual(down.embeds[0].shape, (5, 768))
+        # unequal-length blend keeps the longer branch's unpadded length (5, not 3)
+        self.assertEqual(blended.embeds[0].shape, (5, 768))
 
 
 if __name__ == "__main__":

@@ -5,13 +5,14 @@ from typing import Callable, Union, Optional, Any
 
 import torch
 from transformers import CLIPTokenizer, CLIPTextModel, CLIPTextModelWithProjection, T5TokenizerFast, T5EncoderModel, \
-    Gemma2PreTrainedModel, GemmaTokenizer, GemmaTokenizerFast
+    Gemma2PreTrainedModel, GemmaTokenizer, GemmaTokenizerFast, \
+    Qwen3PreTrainedModel, Qwen2Tokenizer, Qwen2TokenizerFast
 from typing import List, Tuple
 
 __all__ = ["EmbeddingsProvider", "DownweightMode", "ReturnedEmbeddingsType", "SplitLongTextMode"]
 
-CompatibleTokenizer = Union[CLIPTokenizer, T5TokenizerFast, GemmaTokenizer, GemmaTokenizerFast]
-CompatibleTextEncoder = Union[CLIPTextModel, CLIPTextModelWithProjection, T5EncoderModel, Gemma2PreTrainedModel]
+CompatibleTokenizer = Union[CLIPTokenizer, T5TokenizerFast, GemmaTokenizer, GemmaTokenizerFast, Qwen2Tokenizer, Qwen2TokenizerFast]
+CompatibleTextEncoder = Union[CLIPTextModel, CLIPTextModelWithProjection, T5EncoderModel, Gemma2PreTrainedModel, Qwen3PreTrainedModel]
 
 
 class DownweightMode(Enum):
@@ -99,7 +100,7 @@ class EmbeddingsProvider:
             empty_token_ids = torch.tensor(self.bos_sequence +
                                            self.eos_sequence +
                                            [self.tokenizer.pad_token_id] * (self.max_token_count - len(self.bos_sequence) - len(self.eos_sequence)),
-                                           dtype=torch.int, device=self.device).unsqueeze(0)
+                                           dtype=torch.long, device=self.device).unsqueeze(0)
             self._empty_z = self._encode_token_ids_to_embeddings(empty_token_ids)
         return self._empty_z
 
@@ -306,7 +307,7 @@ class EmbeddingsProvider:
         result = []
         for token_ids in token_ids_list:
             # trim eos/bos
-            if token_ids[0] == self.tokenizer.bos_token_id:
+            if len(token_ids) > 0 and token_ids[0] == self.tokenizer.bos_token_id:
                 token_ids = token_ids[1:]
             if len(token_ids) > 0 and token_ids[-1] == self.tokenizer.eos_token_id:
                 token_ids = token_ids[:-1]
