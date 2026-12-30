@@ -1,6 +1,6 @@
 [project]
 name = "compel"
-version = "2.6.0"
+version = "2.7.1"
 authors = [
   { name="Damian Stewart", email="null@damianstewart.com" },
 ]
@@ -20,9 +20,16 @@ classifiers = [
 dependencies = [
     "diffusers >= 0.11",
     "pyparsing ~= 3.0",
-    "torch",
-    "transformers >= 5, < 6",
+    "transformers >= 4.25",
 ]
+
+#[tool.uv]
+#override-dependencies = [
+#    # don't install over system torch (up to you to get the version right)
+#    "torch ; sys_platform == 'never'",
+#    # don't install over system torchvision
+#    "torchvision ; sys_platform == 'never'",
+#]
 
 [project.optional-dependencies]
 mlx = ["mlx>=0.22", "mlx-lm>=0.21"]

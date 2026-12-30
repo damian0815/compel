@@ -11,12 +11,18 @@ Note that cross-attention control `.swap()` is currently ignored by Compel, but 
 
 ## Installation
 
-`pip install compel`
+Install [PyTorch](https://pytorch.org/get-started/locally/) for your hardware first, then install Compel:
+
+```bash
+pip install compel
+```
+
+Compel intentionally does not list `torch` as a dependency so that installing it will not overwrite or force-upgrade an existing system/CUDA/ROCm PyTorch installation.
 
 Current main-branch support targets:
 
 - Python `>=3.10`
-- `transformers >=5,<6`
+- `transformers >=4.25`
 
 ## Documentation
 

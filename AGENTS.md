@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Compel converts prompt strings (with weighting/blending syntax like `word+`, `(word)1.1`, `a.blend(b,0.5)`, `("a","b").and()`) into embedding tensors for diffusers pipelines. Python >=3.10, `transformers >=5,<6`. Docs live in `doc/`; the README is the changelog.
+Compel converts prompt strings (with weighting/blending syntax like `word+`, `(word)1.1`, `a.blend(b,0.5)`, `("a","b").and()`) into embedding tensors for diffusers pipelines. Python >=3.10, `transformers >=4.25`. Docs live in `doc/`; the README is the changelog.
 
 ## Remote GPU
 
