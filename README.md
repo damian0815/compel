@@ -1,6 +1,8 @@
 # Compel
 A text prompt weighting and blending library for transformers-type text embedding systems, by [@damian0815](https://github.com/damian0815).
 
+> **[TODO: COPY-EDIT — Intro]** Update this intro if you want to reflect that Compel now supports modern diffusion models (SDXL, Flux, Lumina2, SANA, Z-Image) as well as causal LLMs (`CompelForLLM` / MLX), not just `StableDiffusionPipeline`.
+
 With a flexible and intuitive syntax, you can re-weight different parts of a prompt string and thus re-weight the different parts of the embedding tensor produced from the string.
 
 Tested and developed against Hugging Face's `StableDiffusionPipeline` but it should work with any diffusers-based system that uses an `Tokenizer` and a `Text Encoder` of some kind.  
@@ -10,6 +12,8 @@ Adapted from the [InvokeAI](https://github.com/invoke-ai) prompting code (also b
 Note that cross-attention control `.swap()` is currently ignored by Compel, but you can use it by calling `build_conditioning_tensor_for_prompt_object()` yourself, and implementing cross-attention control in your diffusion loop.
 
 ## Installation
+
+> **[TODO: COPY-EDIT — Installation]** Review the `torch` wording below and add a note for optional Apple Silicon LLM support (`pip install compel[mlx]`).
 
 Install [PyTorch](https://pytorch.org/get-started/locally/) for your hardware first, then install Compel:
 
@@ -192,6 +196,8 @@ image.save("sana_image.jpg")
 
 ### Z-Image (Qwen3 text encoder)
 
+> **[TODO: COPY-EDIT — Z-Image]** Review the Z-Image description and example snippet.
+
 `CompelForZImage` wraps prompts in the Qwen3 chat template (keeping control tokens unweighted and preserving `.blend()` / `.and()` syntax) and returns the list of unpadded prompt embedding tensors expected by `ZImagePipeline`:
 
 ```python
@@ -213,6 +219,10 @@ image = pipe(prompt_embeds=conditioning.embeds,
              generator=torch.Generator().manual_seed(42)).images[0]
 image.save("zimage.jpg")
 ```
+
+### LLMs (`CompelForLLM` / MLX)
+
+> **[TODO: COPY-EDIT — LLM Quickstart]** Add a short usage example for `CompelForLLM` + `MLXBackend` (installing `compel[mlx]`, prompt weighting / `.blend()`, and `build_chat_conditioning` / `generate`).
 
 ### Style prompt
 
@@ -280,15 +290,19 @@ This opt-in path only uses local files and does not pull remote model weights.
 
 ## Changelog
 
-#### unreleased - Qwen3 / Z-Image support & LLM support scaffolding (in progress)
+#### 2.7.1 - packaging improvements
+
+Dropped `torch` from core dependencies so Compel doesn't overwrite system/CUDA PyTorch, and dropped the `transformers` < 5 version cap.
+
+### 2.7.0 - Qwen3 / Z-Image support & LLM support scaffolding
 
 * Added `Qwen3Model` / `Qwen2Tokenizer` support in core `Compel` / `EmbeddingsProvider` (including empty-token-list safety for tokenizers without automatic BOS/EOS and longest-branch tokenization selection for `.blend()`).
-* New `CompelForZImage` convenience wrapper for `ZImagePipeline`: applies the Qwen3 chat template around parsed prompt branches without corrupting control tokens or `.blend()`/`.and()` syntax, uses penultimate non-normalized hidden states with EOS suppression, and returns the unpadded `List[torch.Tensor]` embeddings expected by `ZImagePipeline`.
-
-* New `compel.llm` package (imported via the top-level `compel` namespace): backend-agnostic core types for `CompelForLLM` - `LLMConditioning`, `GenerationConfig`, `ChatTemplateConfig`, and the semantic enums `AlignmentStrategy`, `PadFillMode` and `FragmentWeightingMode`, plus the `LLMBackend` protocol that concrete backends (e.g. the forthcoming MLX backend) implement. `mlx`/`mlx-lm` remain strictly optional (`pip install compel[mlx]`).
-* New `CompelForLLM`: compiles prompt strings (weighted fragments, `.blend()`) into input-embedding `LLMConditioning` for causal LLMs - BPE-safe span-preserving tokenization, RMSNorm-safe fragment weighting (interpolation toward a neutral embedding instead of plain scaling), token-length alignment for unequal blends (`AlignmentStrategy` x `PadFillMode`), and clear `NotImplementedError`s for `.and()`, `.swap()` and `withLora()`.
-* Chat-template mode: `CompelForLLM.build_chat_conditioning(prompt, chat_config=ChatTemplateConfig(...))` (or pass `chat_template=` to the constructor) wraps the compiled prompt in the model's own chat template so control tokens are never blended, padded or weighted; templates that emit their own BOS do not get a second one.
-* New `MLXBackend` (`from compel.llm import MLXBackend`) implementing the `LLMBackend` protocol on Apple Silicon via `mlx`/`mlx-lm`: `MLXBackend.from_pretrained("mlx-community/...")`, embedding/mean-embedding lookups (quantized-aware), offset-preserving tokenization with a character-cursor fallback, chat-template rendering, layer activation extraction (`extract_activations`) and embedding-prefill generation (`generate`) with greedy or temperature/top-p sampling and stop-token support. No monkey-patching of the loaded model, and `mlx` is imported only when the backend is actually constructed (`pip install compel[mlx]`).
+* New `CompelForZImage` convenience wrapper for `ZImagePipeline` (applies the Qwen3 chat template around parsed prompt branches without corrupting control tokens or `.blend()`/`.and()` syntax, uses penultimate non-normalized hidden states with EOS suppression, and returns the unpadded `List[torch.Tensor]` embeddings expected by `ZImagePipeline`.
+* New `compel.llm` package with core types for `CompelForLLM` - `LLMConditioning`, `GenerationConfig`, `ChatTemplateConfig`, and enums `AlignmentStrategy`, `PadFillMode` and `FragmentWeightingMode`, plus the `LLMBackend` protocol that concrete backends (e.g. the MLX backend) implement. `mlx`/`mlx-lm` is optional - `pip install compel[mlx]` to install.
+* New `CompelForLLM`: compiles prompt strings into input-embedding `LLMConditioning` for causal LLMs. 
+    * Supports fragment weighting and `.blend()`. Unequal-length blends need to be aligned and/or padded - this is controlled by `AlignmentStrategy` and `PadFillMode` enums.
+    * Supports chat templates via `CompelForLLM.build_chat_conditioning(prompt, chat_config=ChatTemplateConfig(...))` (or pass `chat_template=` to the constructor). Wraps the compiled prompt in the model's own chat template so control tokens stay out of the blend/weight logic.
+    * New `MLXBackend` (`from compel.llm import MLXBackend`) implementing the `LLMBackend` protocol on Apple Silicon via `mlx`/`mlx-lm`. To load a MLX llm, use `MLXBackend.from_pretrained("mlx-community/...")`. The backend also supports embedding/mean-embedding lookups and layer activation extraction (`extract_activations`). Generate text with `generate()`. Needs `pip install compel[mlx]`.
 
 ### 2.6.0 - faster prompt parsing
 
