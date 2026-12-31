@@ -290,6 +290,9 @@ This opt-in path only uses local files and does not pull remote model weights.
 
 ## Changelog
 
+#### 2.7.2
+- Fix `TypeError` when downweighting prompt fragments that tokenize to zero tokens (e.g. whitespace-only fragments), in both `MASK` and `REMOVE` downweight modes (#105, #136, thanks @yqia03)
+
 #### 2.7.1 - packaging improvements
 
 Dropped `torch` from core dependencies so Compel doesn't overwrite system/CUDA PyTorch, and dropped the `transformers` < 5 version cap.
