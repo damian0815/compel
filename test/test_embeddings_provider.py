@@ -441,6 +441,42 @@ class EmbeddingsProviderTestCase(unittest.TestCase):
                                                                          normalize=True)
         self.assertTrue(torch.allclose(embeddings, expected_embeddings, atol=1e-8))
 
+    def test_downweighting_empty_fragments_mask(self):
+        with torch.random.fork_rng():
+            torch.manual_seed(0)
+            for truncate in (True, False):
+                ep = make_dummy_embeddings_provider(max_length=5, embedding_length=4, truncate=truncate)
+                fragments, weights = ["a", "b", "c"], [1.25, 0.5, 1.0]
+                expected = ep.get_embeddings_for_weighted_prompt_fragments([fragments], [weights])
+                unweighted = ep.get_embeddings_for_weighted_prompt_fragments([fragments], [[1.0, 1.0, 1.0]])
+                self.assertFalse(torch.allclose(expected, unweighted))
+                for index, empty_weight in ((0, 0.0), (1, 0.5), (3, 0.25)):
+                    with self.subTest(truncate=truncate, empty_index=index):
+                        actual = ep.get_embeddings_for_weighted_prompt_fragments(
+                            [fragments[:index] + [""] + fragments[index:]],
+                            [weights[:index] + [empty_weight] + weights[index:]],
+                        )
+                        torch.testing.assert_close(actual, expected)
+
+    def test_downweighting_empty_fragments_remove(self):
+        with torch.random.fork_rng():
+            torch.manual_seed(0)
+            for truncate in (True, False):
+                ep = make_dummy_embeddings_provider(
+                    max_length=5, embedding_length=4, truncate=truncate, downweight_mode=DownweightMode.REMOVE
+                )
+                fragments, weights = ["a", "b", "c"], [1.25, 0.5, 1.0]
+                expected = ep.get_embeddings_for_weighted_prompt_fragments([fragments], [weights])
+                unweighted = ep.get_embeddings_for_weighted_prompt_fragments([fragments], [[1.0, 1.0, 1.0]])
+                self.assertFalse(torch.allclose(expected, unweighted))
+                for index, empty_weight in ((0, 0.0), (1, 0.5), (3, 0.25)):
+                    with self.subTest(truncate=truncate, empty_index=index):
+                        actual = ep.get_embeddings_for_weighted_prompt_fragments(
+                            [fragments[:index] + [""] + fragments[index:]],
+                            [weights[:index] + [empty_weight] + weights[index:]],
+                        )
+                        torch.testing.assert_close(actual, expected)
+
     def test_downweighting_prompt_fragments_remove(self):
         max_length = 10
         ep = make_dummy_embeddings_provider(max_length=max_length, downweight_mode=DownweightMode.REMOVE)

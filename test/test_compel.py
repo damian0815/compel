@@ -633,6 +633,24 @@ class CompelTestCase(unittest.TestCase):
         conditioning = compel([pos_prompt, neg_prompt])
         assert conditioning
 
+    def test_downweight_whitespace_only_fragment_end_to_end(self):
+        """Regression test for issue #105 / PR #136: whitespace-only downweighted fragments produce empty token ranges."""
+        class WhitespaceStrippingDummyTokenizer(DummyTokenizer):
+            def __call__(self, fragments, **kwargs):
+                return super().__call__([f.strip() for f in fragments], **kwargs)
+
+        with torch.random.fork_rng():
+            torch.manual_seed(0)
+            tokenizer = WhitespaceStrippingDummyTokenizer(model_max_length=8)
+            text_encoder = DummyTransformer(text_model_max_length=8, embedding_length=4)
+            for truncate in (True, False):
+                compel = Compel(tokenizer=tokenizer, text_encoder=text_encoder, truncate_long_prompts=truncate)
+                expected = compel("(a)1.25 (b)0.5 c")
+                for prompt in ('(" ")0.5 (a)1.25 (b)0.5 c', '(a)1.25 (" ")0.0 (b)0.5 c', '(a)1.25 (b)0.5 c (" ")0.25'):
+                    with self.subTest(truncate=truncate, prompt=prompt):
+                        actual = compel(prompt)
+                        torch.testing.assert_close(actual, expected)
+
 
 
 if __name__ == '__main__':
